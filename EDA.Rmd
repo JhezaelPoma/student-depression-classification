@@ -1,30 +1,250 @@
 ---
-title: "EDA"
-author: "Jhezael Poma"
-date: "2026-11-24"
+title: "Exploratory Data Analysis"
+author: "Jhezael Poma and Juliana Salazar"
+date: "2026-12-15"
 output: pdf_document
 ---
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE)
+**Exploratory Data Analysis - Classifying reported depression among students using Machine Learning**
+
+```{r}
+# Load libraries
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+
+# Load data
+students <- read.csv("data/Student_Depression_Dataset.csv")
+
+dim(students)
+str(students)
+head(students)
+
+# Check missing values and duplicate rows
+colSums(is.na(students))
+sum(duplicated(students))
+
+# Check outcome distribution
+table(students$Depression)
+prop.table(table(students$Depression)) * 100
+
 ```
 
-## R Markdown
+```{r}
+# Check all categorical variables
+text_vars <- names(students)[sapply(students, is.character)]
+lapply(students[text_vars], table, useNA = "ifany")
 
-This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+# Summarize numerical variables
+summary(students[c(
+  "Age", "Current_semester", "CGPA", "Cost_without_study"
+)])
 
-When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
-
-```{r cars}
-summary(cars)
 ```
 
-## Including Plots
+```{r}
+# Check semester values
+table(students$Current_semester, useNA = "ifany")
 
-You can also embed plots, for example:
+# Count zero expenses
+sum(students$Cost_without_study == 0, na.rm = TRUE)
 
-```{r pressure, echo=FALSE}
-plot(pressure)
 ```
 
-Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
+```{r}
+students_clean <- students
+
+# Convert text variables to factors
+text_vars <- names(students_clean)[
+  sapply(students_clean, is.character)
+]
+
+students_clean[text_vars] <- lapply(
+  students_clean[text_vars], factor
+)
+
+# Set outcome levels
+students_clean$Depression <- factor(
+  students_clean$Depression,
+  levels = c("No", "Yes")
+)
+
+str(students_clean)
+
+```
+
+```{r}
+# Select numerical variables
+numeric_vars <- c(
+  "Age", "Current_semester", "CGPA", "Cost_without_study"
+)
+
+# Calculate summary statistics
+numeric_summary <- data.frame(
+  Variable = numeric_vars,
+  Mean = sapply(students_clean[numeric_vars], mean),
+  SD = sapply(students_clean[numeric_vars], sd),
+  Median = sapply(students_clean[numeric_vars], median),
+  Min = sapply(students_clean[numeric_vars], min),
+  Max = sapply(students_clean[numeric_vars], max),
+  row.names = NULL
+)
+
+knitr::kable(numeric_summary, digits = 2)
+
+```
+
+```{r}
+# Arrange numerical variables for plotting
+numeric_long <- pivot_longer(
+  students_clean,
+  cols = all_of(numeric_vars),
+  names_to = "Variable",
+  values_to = "Value"
+)
+
+# Plot numerical distributions
+ggplot(numeric_long, aes(x = Value)) +
+  geom_histogram(bins = 20, fill = "skyblue", color = "white") +
+  facet_wrap(~ Variable, scales = "free") +
+  labs(
+    title = "Distributions of numerical variables",
+    x = NULL,
+    y = "Count"
+  ) +
+  theme_minimal()
+
+```
+
+```{r}
+# Plot outcome counts
+ggplot(students_clean, aes(x = Depression, fill = Depression)) +
+  geom_bar(width = 0.6) +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.4
+  ) +
+  scale_fill_manual(values = c("No" = "skyblue", "Yes" = "pink")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Distribution of reported depression",
+    x = "Reported depression",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+```
+
+
+```{r}
+# Keep outcome and numerical variables
+comparison_long <- pivot_longer(
+  students_clean[c("Depression", numeric_vars)],
+  cols = all_of(numeric_vars),
+  names_to = "Variable",
+  values_to = "Value"
+)
+
+# Compare distributions by outcome
+ggplot(comparison_long, aes(
+  x = Depression, y = Value, fill = Depression
+)) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  facet_wrap(~ Variable, scales = "free_y") +
+  scale_fill_manual(values = c("No" = "skyblue", "Yes" = "pink")) +
+  labs(
+    title = "Numerical variables by reported depression",
+    x = "Reported depression",
+    y = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+```
+
+```{r}
+# Select categorical predictors
+cat_vars <- setdiff(
+  names(students_clean)[sapply(students_clean, is.factor)],
+  "Depression"
+)
+
+# Convert factors to text before combining categories
+cat_data <- students_clean[c("Depression", cat_vars)]
+cat_data[cat_vars] <- lapply(cat_data[cat_vars], as.character)
+
+# Arrange data for plotting
+cat_long <- pivot_longer(
+  cat_data,
+  cols = all_of(cat_vars),
+  names_to = "Variable",
+  values_to = "Category"
+)
+
+```
+
+
+```{r, fig.width=12, fig.height=14}
+# Compare proportions with horizontal bars
+ggplot(cat_long, aes(y = Category, fill = Depression)) +
+  geom_bar(position = "fill", width = 0.7) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  scale_fill_manual(values = c("No" = "skyblue", "Yes" = "pink")) +
+  scale_x_continuous(
+    labels = scales::label_percent(),
+    breaks = c(0, 0.5, 1)
+  ) +
+  labs(
+    title = "Reported depression by categorical predictors",
+    x = "Proportion within category",
+    y = NULL,
+    fill = "Reported depression"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(legend.position = "bottom")
+```
+
+
+```{r}
+# Check health condition against the outcome
+table(
+  students_clean$Health_condition,
+  students_clean$Depression
+)
+
+```
+
+```{r}
+# Summarize reported depression within each category
+category_summary <- cat_long %>%
+  group_by(Variable, Category) %>%
+  summarise(
+    N = n(),
+    Depression_Yes = sum(Depression == "Yes"),
+    Percent_Yes = 100 * mean(Depression == "Yes"),
+    .groups = "drop"
+  )
+
+knitr::kable(category_summary, digits = 1)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
