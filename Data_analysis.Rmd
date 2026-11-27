@@ -1,0 +1,157 @@
+---
+title: "Data_analysis"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+**Data analysis**
+
+```{r, message=FALSE, warning=FALSE}
+# Libraries
+library(caret)
+library(dplyr)
+library(ggplot2)
+library(glmnet)
+library(rpart)
+library(ranger)
+library(kernlab)
+library(pROC)
+library(rpart.plot)
+```
+
+
+```{r}
+student <- read.csv("data/Student_Depression_Dataset.csv")
+
+# Convert categorical variables to factors
+student <- student %>%
+  mutate(Health_condition = case_when(
+    Health_condition %in% c("Good", "Normal") ~ "Good",
+    Health_condition %in% c("Abnormal", "Critical") ~ "Bad",
+    TRUE ~ NA_character_
+  ))
+
+student <- student %>%
+  mutate(across(where(is.character), as.factor))
+
+# Define Yes as the positive class
+student$Depression <- factor(student$Depression,
+                             levels = c("Yes", "No"))
+
+str(student)
+summary(student)
+```
+```{r}
+set.seed(123)
+
+train_index <- createDataPartition(student$Depression, p = 0.80, list = FALSE)
+
+train_data <- student[train_index, ]
+test_data <- student[-train_index, ]
+
+# Verify sample sizes
+dim(train_data)
+dim(test_data)
+
+# Verify class proportions
+prop.table(table(train_data$Depression))
+prop.table(table(test_data$Depression))
+```
+```{r}
+# Baseline model
+baseline_pred <- factor(rep("No", nrow(test_data)), levels = c("Yes", "No"))
+
+confusionMatrix(baseline_pred, test_data$Depression, positive = "Yes")
+```
+```{r}
+# Cross-validation
+set.seed(123)
+
+folds <- createFolds(train_data$Depression, k = 10, returnTrain = TRUE)
+
+cv_control <- trainControl(method = "cv", number = 10, index = folds, 
+              classProbs = TRUE, summaryFunction = twoClassSummary, 
+              savePredictions = "final")
+```
+
+```{r}
+# Logistic regression
+set.seed(123)
+
+fit_lr <- train(Depression ~ ., data = train_data, method = "glm",
+  family = binomial(), trControl = cv_control, metric = "ROC")
+fit_lr
+summary(fit_lr$finalModel)
+```
+```{r}
+# Lasso logistic regression
+lasso_grid <- expand.grid(alpha = 1, lambda = 10^seq(-5, 0, length.out = 100))
+
+set.seed(123)
+
+fit_lasso <- train(Depression ~ ., data = train_data, method = "glmnet",
+                   family = "binomial", tuneGrid = lasso_grid, 
+                   trControl = cv_control, metric = "ROC")
+
+fit_lasso$bestTune
+plot(fit_lasso)
+coef(fit_lasso$finalModel, s = fit_lasso$bestTune$lambda)
+```
+```{r}
+# KNN 
+knn_grid <- expand.grid(k = seq(1, 101, by = 2))
+
+set.seed(123)
+
+fit_knn <- train(Depression ~ ., data = train_data, method = "knn",
+  preProcess = c("center", "scale"), tuneGrid = knn_grid,
+  trControl = cv_control, metric = "ROC")
+
+fit_knn$bestTune
+plot(fit_knn)
+# it takes longer to compute
+```
+```{r}
+# Classification tree
+tree_grid <- expand.grid(cp = 10^seq(-4, -1, length.out = 50))
+
+set.seed(123)
+
+fit_tree <- train(Depression ~ ., data = train_data, method = "rpart",
+  tuneGrid = tree_grid, trControl = cv_control, metric = "ROC")
+
+fit_tree$bestTune
+plot(fit_tree)
+
+rpart.plot(fit_tree$finalModel, type = 2, extra = 104)
+```
+```{r}
+# Random forest
+rf_grid <- expand.grid(mtry = c(2, 4, 6, 8, 10), splitrule = "gini",
+                       min.node.size = c(1, 5, 10))
+
+set.seed(123)
+
+fit_rf <- train(Depression ~ ., data = train_data, method = "ranger",
+  tuneGrid = rf_grid, trControl = cv_control, metric = "ROC",
+  num.trees = 500, importance = "permutation")
+
+fit_rf$bestTune
+plot(fit_rf)
+```
+```{r}
+# SVM
+svm_grid <- expand.grid(sigma = 2^seq(-9, -1, by = 2),
+                        C = 2^seq(-3, 5, by = 2))
+
+set.seed(123)
+
+fit_svm <- train(Depression ~ ., data = train_data, method = "svmRadial",
+  preProcess = c("center", "scale"), tuneGrid = svm_grid, 
+  trControl = cv_control, metric = "ROC")
+
+fit_svm$bestTune
+plot(fit_svm)
+```
+
