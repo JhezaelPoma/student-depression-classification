@@ -20,6 +20,7 @@ library(pROC)
 library(rpart.plot)
 library(doParallel)
 library(parallel)
+library(tidyr)
 ```
 
 ```{r}
@@ -179,5 +180,49 @@ best_parameters_table <- bind_rows(
 best_parameters_table
 ```
 
+```{r}
+# Performance metrics
+get_cv_results <- function(model) {
+  best <- inner_join(model$results, model$bestTune, by = names(model$bestTune))
+  best %>% transmute(ROC = ROC, ROC_SD = ROCSD, Sensitivity = Sens, 
+                     Specificity = Spec, Balanced_Accuracy = (Sens + Spec)/2)}
+cv_results <- bind_rows(
+  lapply(all_models, function(models) {
+    bind_rows(lapply(models, get_cv_results), .id = "Scenario")}),
+  .id = "Model")
 
+cv_results %>% mutate(across(where(is.numeric), ~ round(.x, 4)))
+```
+
+```{r}
+# ROC comparison
+roc_comparison <- cv_results %>%
+  select(Model, Scenario, ROC) %>%
+  pivot_wider(names_from = Scenario, values_from = ROC) %>%
+  mutate(Difference_grouped = Grouped - Without_health,
+    Difference_original = Original - Without_health,
+    Difference_encoding = Original - Grouped)
+roc_comparison
+```
+
+```{r}
+# Visualize cross-validation performance
+ggplot(cv_results, aes(x = Model, y = ROC, fill = Scenario)) + 
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_hline(yintercept = 0.5, linetype = "dashed") +
+  scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
+  labs(x = "Classification method", y = "Cross-validation ROC-AUC",
+       fill = "Scenario", title = "Predictive performance across scenarios") +
+  theme_bw()
+```
+```{r}
+# Compare computational time
+get_time <- function(model) {
+  data.frame(Time_seconds = unname(model$times$everything["elapsed"]))}
+
+training_time <- bind_rows(lapply(all_models, function(models) {
+    bind_rows(lapply(models, get_time), .id = "Scenario")}), .id = "Model") %>%
+  mutate(Time_minutes = Time_seconds / 60)
+training_time
+```
 
