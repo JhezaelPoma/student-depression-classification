@@ -18,31 +18,27 @@ library(ranger)
 library(kernlab)
 library(pROC)
 library(rpart.plot)
+library(doParallel)
+library(parallel)
 ```
 
-
 ```{r}
-student <- read.csv("data/Student_Depression_Dataset.csv")
+# Data
+student_original <- read.csv("data/Student_Depression_Dataset.csv") %>%
+  mutate(across(where(is.character), as.factor), 
+         Depression = factor(Depression, levels = c("Yes", "No")))
 
-# Convert categorical variables to factors
-student <- student %>%
-  mutate(Health_condition = case_when(
-    Health_condition %in% c("Good", "Normal") ~ "Good",
-    Health_condition %in% c("Abnormal", "Critical") ~ "Bad",
-    TRUE ~ NA_character_
-  ))
-
-student <- student %>%
-  mutate(across(where(is.character), as.factor))
-
-# Define Yes as the positive class
-student$Depression <- factor(student$Depression,
-                             levels = c("Yes", "No"))
-
-str(student)
-summary(student)
+# Group health condition into two categories
+student <- student_original %>%
+  mutate(Health_condition = factor(case_when(
+      Health_condition %in% c("Good", "Normal") ~ "Good",
+      Health_condition %in% c("Abnormal", "Critical") ~ "Bad",
+      TRUE ~ NA_character_
+    )))
 ```
+
 ```{r}
+# Training and testing data partition
 set.seed(123)
 
 train_index <- createDataPartition(student$Depression, p = 0.80, list = FALSE)
@@ -50,108 +46,138 @@ train_index <- createDataPartition(student$Depression, p = 0.80, list = FALSE)
 train_data <- student[train_index, ]
 test_data <- student[-train_index, ]
 
-# Verify sample sizes
-dim(train_data)
-dim(test_data)
+# Sample sizes and class proportions
+data_split <- list(Training = train_data, Testing = test_data)
 
-# Verify class proportions
-prop.table(table(train_data$Depression))
-prop.table(table(test_data$Depression))
+lapply(data_split, dim)
+
+lapply(data_split, function(dat) {
+  prop.table(table(dat$Depression))})
 ```
 ```{r}
 # Baseline model
-baseline_pred <- factor(rep("No", nrow(test_data)), levels = c("Yes", "No"))
+majority_class <- names(which.max(table(train_data$Depression)))
 
-confusionMatrix(baseline_pred, test_data$Depression, positive = "Yes")
+baseline_pred <- factor(rep(majority_class, nrow(test_data)),
+  levels = levels(train_data$Depression))
+
+baseline_cm <- confusionMatrix(baseline_pred,test_data$Depression,
+                               positive = "Yes")
+baseline_cm
+```
+```{r}
+# Create scenarios
+scenarios <- list(
+  Grouped = train_data,
+  Original = student_original[train_index, ],
+  Without_health = train_data %>% select(-Health_condition))
+
+# Verify all scenarios
+stopifnot(
+  all(sapply(scenarios, function(dat) {
+    identical(rownames(dat), rownames(train_data)) &&
+    identical(dat$Depression, train_data$Depression)})))
+
+lapply(scenarios, dim)
+```
+```{r}
+# compare the distribution of health condition
+lapply(scenarios[c("Grouped", "Original")], function(dat) {
+  table(dat$Health_condition, dat$Depression)})
 ```
 ```{r}
 # Cross-validation
 set.seed(123)
 
-folds <- createFolds(train_data$Depression, k = 10, returnTrain = TRUE)
+folds <- createFolds(train_data$Depression,k = 5, returnTrain = TRUE)
 
-cv_control <- trainControl(method = "cv", number = 10, index = folds, 
+cv_control <- trainControl(method = "cv", number = 5, index = folds,
               classProbs = TRUE, summaryFunction = twoClassSummary, 
-              savePredictions = "final")
-```
+              savePredictions = "final", allowParallel = TRUE)
 
-```{r}
-# Logistic regression
-set.seed(123)
-
-fit_lr <- train(Depression ~ ., data = train_data, method = "glm",
-  family = binomial(), trControl = cv_control, metric = "ROC")
-fit_lr
-summary(fit_lr$finalModel)
-```
-```{r}
-# Lasso logistic regression
+# Define hyperparameter grids
+## LASSO
 lasso_grid <- expand.grid(alpha = 1, lambda = 10^seq(-5, 0, length.out = 100))
 
-set.seed(123)
+## KNN
+knn_grid <- expand.grid(k = c(1, 5, 9, 11, 15, 19, 25, 35, 51, 75, 101))
 
-fit_lasso <- train(Depression ~ ., data = train_data, method = "glmnet",
-                   family = "binomial", tuneGrid = lasso_grid, 
-                   trControl = cv_control, metric = "ROC")
-
-fit_lasso$bestTune
-plot(fit_lasso)
-coef(fit_lasso$finalModel, s = fit_lasso$bestTune$lambda)
-```
-```{r}
-# KNN 
-knn_grid <- expand.grid(k = seq(1, 101, by = 2))
-
-set.seed(123)
-
-fit_knn <- train(Depression ~ ., data = train_data, method = "knn",
-  preProcess = c("center", "scale"), tuneGrid = knn_grid,
-  trControl = cv_control, metric = "ROC")
-
-fit_knn$bestTune
-plot(fit_knn)
-# it takes longer to compute
-```
-```{r}
 # Classification tree
 tree_grid <- expand.grid(cp = 10^seq(-4, -1, length.out = 50))
 
-set.seed(123)
-
-fit_tree <- train(Depression ~ ., data = train_data, method = "rpart",
-  tuneGrid = tree_grid, trControl = cv_control, metric = "ROC")
-
-fit_tree$bestTune
-plot(fit_tree)
-
-rpart.plot(fit_tree$finalModel, type = 2, extra = 104)
-```
-```{r}
 # Random forest
-rf_grid <- expand.grid(mtry = c(2, 4, 6, 8, 10), splitrule = "gini",
-                       min.node.size = c(1, 5, 10))
-
-set.seed(123)
-
-fit_rf <- train(Depression ~ ., data = train_data, method = "ranger",
-  tuneGrid = rf_grid, trControl = cv_control, metric = "ROC",
-  num.trees = 500, importance = "permutation")
-
-fit_rf$bestTune
-plot(fit_rf)
-```
-```{r}
+rf_grid <- expand.grid(mtry = c(2, 4, 8), splitrule = "gini", 
+                       min.node.size = c(1, 5))
 # SVM
-svm_grid <- expand.grid(sigma = 2^seq(-9, -1, by = 2),
-                        C = 2^seq(-3, 5, by = 2))
-
-set.seed(123)
-
-fit_svm <- train(Depression ~ ., data = train_data, method = "svmRadial",
-  preProcess = c("center", "scale"), tuneGrid = svm_grid, 
-  trControl = cv_control, metric = "ROC")
-
-fit_svm$bestTune
-plot(fit_svm)
+svm_grid <- expand.grid(sigma = c(0.01, 0.05, 0.1), C = c(0.1, 1, 10))
 ```
+
+
+```{r, warning=FALSE}
+# Model fit function
+fit_model <- function(method, ..., use_parallel = FALSE) {
+  if (use_parallel) {
+    cl <- makeCluster(4)
+    registerDoParallel(cl)
+    on.exit({
+      stopCluster(cl)
+      foreach::registerDoSEQ()}, add = TRUE)}
+
+  control <- cv_control
+  control$allowParallel <- use_parallel
+
+  # Fit the model for each scenario
+  models <- lapply(names(scenarios), function(s) {
+    message("Fitting ", method, " - ", s)
+    set.seed(123)
+    train(Depression ~ ., data = scenarios[[s]], method = method, 
+          trControl = control, metric = "ROC",
+      ...
+    )})
+
+  names(models) <- names(scenarios)
+  return(models)}
+
+# Logistic regression
+lr_models <- fit_model(method = "glm", family = binomial())
+
+# Lasso logistic regression
+lasso_models <- fit_model(method = "glmnet", family = "binomial", 
+                          standardize = TRUE, tuneGrid = lasso_grid)
+# KNN 
+knn_models <- fit_model(method = "knn", preProcess = c("center", "scale"), 
+                        tuneGrid = knn_grid, use_parallel = TRUE)
+
+# Classification tree
+tree_models <- fit_model(method = "rpart", tuneGrid = tree_grid)
+
+# Random forest
+rf_models <- fit_model(method = "ranger", tuneGrid = rf_grid, num.trees = 200, 
+                       importance = "none", num.threads = 4)
+
+# SVM
+svm_models <- fit_model(method = "svmRadial", preProcess = c("center", "scale"), 
+                        tuneGrid = svm_grid, use_parallel = TRUE)
+
+# Results
+all_models <- list(
+  Logistic = lr_models,
+  LASSO = lasso_models,
+  KNN = knn_models,
+  Tree = tree_models,
+  RF = rf_models,
+  SVM = svm_models)
+```
+
+```{r}
+# Best parameters
+best_parameters_table <- bind_rows(
+  lapply(all_models, function(models) {
+    bind_rows(lapply(models, function(m) m$bestTune), .id = "Scenario")}),
+  .id = "Model")
+
+best_parameters_table
+```
+
+
 
