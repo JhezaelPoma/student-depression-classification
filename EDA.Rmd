@@ -5,7 +5,7 @@ date: "2026-12-15"
 output: pdf_document
 ---
 
-**Exploratory Data Analysis - Classifying reported depression among students using Machine Learning**
+# Exploratory Data Analysis - Classifying reported depression among students using Machine Learning
 
 ```{r}
 # Load libraries
@@ -137,7 +137,6 @@ ggplot(students_clean, aes(x = Depression, fill = Depression)) +
 
 ```
 
-
 ```{r}
 # Keep outcome and numerical variables
 comparison_long <- pivot_longer(
@@ -185,7 +184,6 @@ cat_long <- pivot_longer(
 
 ```
 
-
 ```{r, fig.width=12, fig.height=14}
 # Compare proportions with horizontal bars
 ggplot(cat_long, aes(y = Category, fill = Depression)) +
@@ -205,7 +203,6 @@ ggplot(cat_long, aes(y = Category, fill = Depression)) +
   theme_minimal(base_size = 10) +
   theme(legend.position = "bottom")
 ```
-
 
 ```{r}
 # Check health condition against the outcome
@@ -229,22 +226,3 @@ category_summary <- cat_long %>%
 
 knitr::kable(category_summary, digits = 1)
 ```
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

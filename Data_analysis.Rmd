@@ -1,17 +1,16 @@
 ---
-title: "Data_analysis"
-output:
-  pdf_document: default
-  html_document: default
+title: "Data Analysis"
+author: "Jhezael Poma and Juliana Salazar"
+date: "2026-12-15"
+output: pdf_document
 ---
 
-**Data analysis**
+# Data Analysis - Classifying reported depression among students using Machine Learning
 
-```{r, message=FALSE, warning=FALSE}
-# Libraries
+```{r setup, include=FALSE}
+# Load project packages.
 library(caret)
 library(dplyr)
-library(ggplot2)
 library(glmnet)
 library(rpart)
 library(ranger)
@@ -21,208 +20,282 @@ library(rpart.plot)
 library(doParallel)
 library(parallel)
 library(tidyr)
+
 ```
 
-```{r}
-# Data
-student_original <- read.csv("data/Student_Depression_Dataset.csv") %>%
-  mutate(across(where(is.character), as.factor), 
-         Depression = factor(Depression, levels = c("Yes", "No")))
-
-# Group health condition into two categories
-student <- student_original %>%
-  mutate(Health_condition = factor(case_when(
-      Health_condition %in% c("Good", "Normal") ~ "Good",
-      Health_condition %in% c("Abnormal", "Critical") ~ "Bad",
-      TRUE ~ NA_character_
-    )))
-```
+## 5.1. Training and test split
 
 ```{r}
-# Training and testing data partition
+# Load the data and set Yes as the positive class.
+students <- read.csv("data/Student_Depression_Dataset.csv") %>%
+  mutate(
+    across(where(is.character), as.factor),
+    Depression = factor(Depression, levels = c("Yes", "No"))
+  )
+
+stopifnot(!anyNA(students$Depression))
+
+# Create a stratified 80/20 split.
 set.seed(123)
+train_index <- caret::createDataPartition(
+  students$Depression, p = 0.80, list = FALSE
+)[, 1]
 
-train_index <- createDataPartition(student$Depression, p = 0.80, list = FALSE)
+train_data <- students[train_index, ]
+test_data <- students[-train_index, ]
 
-train_data <- student[train_index, ]
-test_data <- student[-train_index, ]
+# Check sample sizes and class balance.
+data.frame(
+  Set = c("Training", "Test"),
+  N = c(nrow(train_data), nrow(test_data)),
+  Yes_pct = round(100 * c(
+    mean(train_data$Depression == "Yes"),
+    mean(test_data$Depression == "Yes")
+  ), 1)
+)
 
-# Sample sizes and class proportions
-data_split <- list(Training = train_data, Testing = test_data)
-
-lapply(data_split, dim)
-
-lapply(data_split, function(dat) {
-  prop.table(table(dat$Depression))})
 ```
-```{r}
-# Baseline model
-majority_class <- names(which.max(table(train_data$Depression)))
 
-baseline_pred <- factor(rep(majority_class, nrow(test_data)),
-  levels = levels(train_data$Depression))
+We used a stratified 80/20 split, with 3,572 observations in the training set and 892 in the test set. In both sets, 26.9% of observations were labeled `Yes`. We used the training set for model fitting and tuning and reserved the test set for final evaluation.
 
-baseline_cm <- confusionMatrix(baseline_pred,test_data$Depression,
-                               positive = "Yes")
-baseline_cm
-```
-```{r}
-# Create scenarios
-scenarios <- list(
-  Grouped = train_data,
-  Original = student_original[train_index, ],
-  Without_health = train_data %>% select(-Health_condition))
+## 5.2. Cross-validation
 
-# Verify all scenarios
-stopifnot(
-  all(sapply(scenarios, function(dat) {
-    identical(rownames(dat), rownames(train_data)) &&
-    identical(dat$Depression, train_data$Depression)})))
-
-lapply(scenarios, dim)
-```
 ```{r}
-# compare the distribution of health condition
-lapply(scenarios[c("Grouped", "Original")], function(dat) {
-  table(dat$Health_condition, dat$Depression)})
-```
-```{r}
-# Cross-validation
+# Create stratified folds within the training set
 set.seed(123)
+cv_folds <- caret::createFolds(
+  train_data$Depression, k = 5, returnTrain = TRUE
+)
 
-folds <- createFolds(train_data$Depression,k = 5, returnTrain = TRUE)
+# Reuse the same folds for all six models
+cv_control <- caret::trainControl(
+  method = "cv",
+  number = 5,
+  index = cv_folds,
+  classProbs = TRUE,
+  summaryFunction = caret::twoClassSummary,
+  savePredictions = "final"
+)
 
-cv_control <- trainControl(method = "cv", number = 5, index = folds,
-              classProbs = TRUE, summaryFunction = twoClassSummary, 
-              savePredictions = "final", allowParallel = TRUE)
+# Keep the validation rows for the SVM prediction check
+validation_folds <- lapply(cv_folds, function(rows) {
+  setdiff(seq_len(nrow(train_data)), rows)
+})
 
-# Define hyperparameter grids
-## LASSO
-lasso_grid <- expand.grid(alpha = 1, lambda = 10^seq(-5, 0, length.out = 100))
-
-## KNN
-knn_grid <- expand.grid(k = c(1, 5, 9, 11, 15, 19, 25, 35, 51, 75, 101))
-
-# Classification tree
-tree_grid <- expand.grid(cp = 10^seq(-4, -1, length.out = 50))
-
-# Random forest
-rf_grid <- expand.grid(mtry = c(2, 4, 8), splitrule = "gini", 
-                       min.node.size = c(1, 5))
-# SVM
-svm_grid <- expand.grid(sigma = c(0.01, 0.05, 0.1), C = c(0.1, 1, 10))
 ```
 
+We used the same five stratified cross-validation folds for all six models. In each round, we fitted the model on four folds and evaluated it on the remaining fold. For models that required tuning, we selected hyperparameters based on mean cross-validation ROC-AUC.
 
-```{r, warning=FALSE}
-# Model fit function
-fit_model <- function(method, ..., use_parallel = FALSE) {
-  if (use_parallel) {
-    cl <- makeCluster(4)
-    registerDoParallel(cl)
-    on.exit({
-      stopCluster(cl)
-      foreach::registerDoSEQ()}, add = TRUE)}
-
-  control <- cv_control
-  control$allowParallel <- use_parallel
-
-  # Fit the model for each scenario
-  models <- lapply(names(scenarios), function(s) {
-    message("Fitting ", method, " - ", s)
-    set.seed(123)
-    train(Depression ~ ., data = scenarios[[s]], method = method, 
-          trControl = control, metric = "ROC",
-      ...
-    )})
-
-  names(models) <- names(scenarios)
-  return(models)}
-
-# Logistic regression
-lr_models <- fit_model(method = "glm", family = binomial())
-
-# Lasso logistic regression
-lasso_models <- fit_model(method = "glmnet", family = "binomial", 
-                          standardize = TRUE, tuneGrid = lasso_grid)
-# KNN 
-knn_models <- fit_model(method = "knn", preProcess = c("center", "scale"), 
-                        tuneGrid = knn_grid, use_parallel = TRUE)
-
-# Classification tree
-tree_models <- fit_model(method = "rpart", tuneGrid = tree_grid)
-
-# Random forest
-rf_models <- fit_model(method = "ranger", tuneGrid = rf_grid, num.trees = 200, 
-                       importance = "none", num.threads = 4)
-
-# SVM
-svm_models <- fit_model(method = "svmRadial", preProcess = c("center", "scale"), 
-                        tuneGrid = svm_grid, use_parallel = TRUE)
-
-# Results
-all_models <- list(
-  Logistic = lr_models,
-  LASSO = lasso_models,
-  KNN = knn_models,
-  Tree = tree_models,
-  RF = rf_models,
-  SVM = svm_models)
-```
+## 5.3. Logistic regression
 
 ```{r}
-# Best parameters
-best_parameters_table <- bind_rows(
-  lapply(all_models, function(models) {
-    bind_rows(lapply(models, function(m) m$bestTune), .id = "Scenario")}),
-  .id = "Model")
+# Fit logistic regression with all predictors.
+logit_original <- caret::train(
+  Depression ~ .,
+  data = train_data,
+  method = "glm",
+  family = binomial(),
+  trControl = cv_control,
+  metric = "ROC"
+)
 
-best_parameters_table
+# Save cross-validation metrics for the comparison.
+logit_results <- logit_original$results[, c("ROC", "Sens", "Spec")]
+logit_results
+
 ```
+
+We fitted a logistic regression model to estimate the probability of reported depression. The model did not require hyperparameter tuning. The fit produced a warning about probabilities near 0 or 1, consistent with separation in the training data. We report its predictive performance but do not interpret its coefficients.
+
+## 5.4. LASSO logistic regression
 
 ```{r}
-# Performance metrics
-get_cv_results <- function(model) {
-  best <- inner_join(model$results, model$bestTune, by = names(model$bestTune))
-  best %>% transmute(ROC = ROC, ROC_SD = ROCSD, Sensitivity = Sens, 
-                     Specificity = Spec, Balanced_Accuracy = (Sens + Spec)/2)}
-cv_results <- bind_rows(
-  lapply(all_models, function(models) {
-    bind_rows(lapply(models, get_cv_results), .id = "Scenario")}),
-  .id = "Model")
+# Test 100 penalty values with alpha fixed at 1 for LASSO
+lasso_grid <- expand.grid(
+  alpha = 1,
+  lambda = 10^seq(-5, 0, length.out = 100)
+)
 
-cv_results %>% mutate(across(where(is.numeric), ~ round(.x, 4)))
+# Fit LASSO
+lasso_original <- caret::train(
+  Depression ~ .,
+  data = train_data,
+  method = "glmnet",
+  family = "binomial",
+  standardize = TRUE,
+  tuneGrid = lasso_grid,
+  trControl = cv_control,
+  metric = "ROC"
+)
+
+# Save the selected lambda and its cross-validation metrics
+best_lasso_row <- match(
+  lasso_original$bestTune$lambda,
+  lasso_original$results$lambda
+)
+lasso_results <- lasso_original$results[
+  best_lasso_row, c("lambda", "ROC", "Sens", "Spec")
+]
+
+lasso_results
+
 ```
+
+We fitted LASSO logistic regression to shrink the coefficients and allow some to be set to zero. We tested 100 values of the penalty parameter, `lambda`, and selected the value with the highest mean cross-validation ROC-AUC.
+
+## 5.5. K-nearest neighbors
 
 ```{r}
-# ROC comparison
-roc_comparison <- cv_results %>%
-  select(Model, Scenario, ROC) %>%
-  pivot_wider(names_from = Scenario, values_from = ROC) %>%
-  mutate(Difference_grouped = Grouped - Without_health,
-    Difference_original = Original - Without_health,
-    Difference_encoding = Original - Grouped)
-roc_comparison
+# Test different numbers of neighbors
+knn_grid <- data.frame(k = c(1, 5, 9, 11, 15, 19, 25, 35, 51, 75, 101))
+
+# Fit KNN 
+set.seed(123)
+knn_original <- caret::train(
+  Depression ~ .,
+  data = train_data,
+  method = "knn",
+  preProcess = c("center", "scale"),
+  tuneGrid = knn_grid,
+  trControl = cv_control,
+  metric = "ROC"
+)
+
+# Save the selected k and its cross-validation metrics
+best_knn_row <- match(knn_original$bestTune$k, knn_original$results$k)
+knn_results <- knn_original$results[
+  best_knn_row, c("k", "ROC", "Sens", "Spec")
+]
+
+knn_results
+
 ```
 
-```{r}
-# Visualize cross-validation performance
-ggplot(cv_results, aes(x = Model, y = ROC, fill = Scenario)) + 
-  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-  geom_hline(yintercept = 0.5, linetype = "dashed") +
-  scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
-  labs(x = "Classification method", y = "Cross-validation ROC-AUC",
-       fill = "Scenario", title = "Predictive performance across scenarios") +
-  theme_bw()
-```
-```{r}
-# Compare computational time
-get_time <- function(model) {
-  data.frame(Time_seconds = unname(model$times$everything["elapsed"]))}
+We fitted a K-nearest neighbors classifier, which uses the labels of the closest training observations to make predictions. We centered and scaled predictors within each cross-validation training fold and selected the value of `k` with the highest mean ROC-AUC among 11 candidates.
 
-training_time <- bind_rows(lapply(all_models, function(models) {
-    bind_rows(lapply(models, get_time), .id = "Scenario")}), .id = "Model") %>%
-  mutate(Time_minutes = Time_seconds / 60)
-training_time
+## 5.6. Classification tree
+
+```{r}
+# Test 50 values of the complexity parameter
+tree_grid <- data.frame(cp = 10^seq(-4, -1, length.out = 50))
+
+# Fit the classification tree
+set.seed(123)
+tree_original <- caret::train(
+  Depression ~ .,
+  data = train_data,
+  method = "rpart",
+  tuneGrid = tree_grid,
+  trControl = cv_control,
+  metric = "ROC"
+)
+
+# Save the selected cp and its cross-validation metrics
+best_tree_row <- match(tree_original$bestTune$cp, tree_original$results$cp)
+tree_results <- tree_original$results[
+  best_tree_row, c("cp", "ROC", "Sens", "Spec")
+]
+
+tree_results 
+
 ```
+
+We fitted a classification tree that predicts the outcome by splitting observations into groups based on predictor values. We tested 50 values of the complexity parameter, `cp`, which controls tree size, and selected the value with the highest mean cross-validation ROC-AUC.
+
+## 5.7. Random forest
+
+```{r}
+# Test six combinations of mtry and minimum node size
+rf_grid <- expand.grid(
+  mtry = c(2, 4, 8),
+  splitrule = "gini",
+  min.node.size = c(1, 5)
+)
+
+# Fit random forest
+set.seed(123)
+rf_original <- caret::train(
+  Depression ~ .,
+  data = train_data,
+  method = "ranger",
+  tuneGrid = rf_grid,
+  num.trees = 200,
+  num.threads = 4,
+  trControl = cv_control,
+  metric = "ROC"
+)
+
+# Save the selected settings and their cross-validation metrics
+best_rf <- rf_original$bestTune
+best_rf_row <- with(
+  rf_original$results,
+  mtry == best_rf$mtry &
+    splitrule == best_rf$splitrule &
+    min.node.size == best_rf$min.node.size
+)
+rf_results <- rf_original$results[
+  best_rf_row, c("mtry", "min.node.size", "ROC", "Sens", "Spec")
+]
+
+rf_results
+
+```
+
+We fitted a random forest that combines predictions from 200 trees using the Gini splitting criterion. We tested six combinations of the number of predictors considered at each split (`mtry`) and the minimum node size (`min.node.size`). We selected the combination with the highest mean cross-validation ROC-AUC.
+
+## 5.8. Support vector machine
+
+```{r}
+# Test nine combinations of sigma and C
+svm_grid <- expand.grid(
+  sigma = c(0.01, 0.05, 0.1),
+  C = c(0.1, 1, 10)
+)
+
+# Fit radial SVM 
+set.seed(123)
+svm_original <- caret::train(
+  Depression ~ .,
+  data = train_data,
+  method = "svmRadial",
+  preProcess = c("center", "scale"),
+  tuneGrid = svm_grid,
+  trControl = cv_control,
+  metric = "ROC"
+)
+
+# Check predictions from the selected model in all five folds
+svm_valid_folds <- vapply(names(validation_folds), function(fold) {
+  pred <- svm_original$pred[svm_original$pred$Resample == fold, ]
+  expected <- validation_folds[[fold]]
+
+  nrow(pred) == length(expected) &&
+    setequal(pred$rowIndex, expected) &&
+    all(!is.na(pred$pred) & is.finite(pred$Yes))
+}, logical(1))
+stopifnot(all(svm_valid_folds))
+
+# Save the selected settings and their cross-validation metrics
+best_svm <- svm_original$bestTune
+best_svm_row <- with(
+  svm_original$results,
+  sigma == best_svm$sigma & C == best_svm$C
+)
+svm_results <- svm_original$results[
+  best_svm_row, c("sigma", "C", "ROC", "Sens", "Spec")
+]
+
+svm_results
+
+```
+
+We fitted a support vector machine with a radial kernel to allow a nonlinear decision boundary. We centered and scaled predictors within each cross-validation training fold and tested nine combinations of `C` and `sigma`. We selected the combination with the highest mean cross-validation ROC-AUC and verified that it produced valid predictions for all observations in the five validation folds.
+
+
+
+
+
+
+
+
 
