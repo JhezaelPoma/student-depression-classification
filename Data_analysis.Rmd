@@ -291,6 +291,47 @@ svm_results
 
 We fitted a support vector machine with a radial kernel to allow a nonlinear decision boundary. We centered and scaled predictors within each cross-validation training fold and tested nine combinations of `C` and `sigma`. We selected the combination with the highest mean cross-validation ROC-AUC and verified that it produced valid predictions for all observations in the five validation folds.
 
+# 5.9. Evaluation with test set
+
+```{r}
+# Predict depression probabilities for the test set
+rf_test_prob <- predict(
+  rf_original,
+  newdata = test_data,
+  type = "prob"
+)
+
+# Classify observations using a 0.5 cutoff
+rf_test_pred <- factor(
+  ifelse(rf_test_prob$Yes >= 0.5, "Yes", "No"),
+  levels = c("Yes", "No")
+)
+
+# Calculate final test-set metrics
+rf_test_metrics <- caret::confusionMatrix(
+  rf_test_pred,
+  test_data$Depression,
+  positive = "Yes"
+)
+
+rf_test_metrics
+
+```
+
+```{r}
+# Calculate ROC-AUC on the test set
+rf_test_roc <- pROC::roc(
+  response = test_data$Depression,
+  predictor = rf_test_prob$Yes,
+  levels = c("No", "Yes"),
+  direction = "<",
+  quiet = TRUE
+)
+
+pROC::auc(rf_test_roc)
+
+```
+
 # 6. Comparison - Classifying reported depression among students using Machine Learning
 
 ## 6.1. Performance
@@ -359,48 +400,7 @@ knitr::kable(
 
 ```
 
-# 6.2. Evaluation with test set
-
-```{r}
-# Predict depression probabilities for the test set
-rf_test_prob <- predict(
-  rf_original,
-  newdata = test_data,
-  type = "prob"
-)
-
-# Classify observations using a 0.5 cutoff
-rf_test_pred <- factor(
-  ifelse(rf_test_prob$Yes >= 0.5, "Yes", "No"),
-  levels = c("Yes", "No")
-)
-
-# Calculate final test-set metrics
-rf_test_metrics <- caret::confusionMatrix(
-  rf_test_pred,
-  test_data$Depression,
-  positive = "Yes"
-)
-
-rf_test_metrics
-
-```
-
-```{r}
-# Calculate ROC-AUC on the test set
-rf_test_roc <- pROC::roc(
-  response = test_data$Depression,
-  predictor = rf_test_prob$Yes,
-  levels = c("No", "Yes"),
-  direction = "<",
-  quiet = TRUE
-)
-
-pROC::auc(rf_test_roc)
-
-```
-
-# 6.3. Model assumptions
+# 6.2. Model assumptions
 
 ```{r}
 assumptions <- data.frame(
@@ -440,7 +440,7 @@ knitr::kable(
 ```
 
 
-## 6.4. Computational cost and time
+## 6.3. Computational cost and time
 
 ```{r}
 # Define each model and its tuning settings
