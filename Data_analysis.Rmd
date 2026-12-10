@@ -291,6 +291,243 @@ svm_results
 
 We fitted a support vector machine with a radial kernel to allow a nonlinear decision boundary. We centered and scaled predictors within each cross-validation training fold and tested nine combinations of `C` and `sigma`. We selected the combination with the highest mean cross-validation ROC-AUC and verified that it produced valid predictions for all observations in the five validation folds.
 
+# 6. Comparison - Classifying reported depression among students using Machine Learning
+
+## 6.1. Performance
+
+```{r}
+# Collect cross-validation metrics from all six models
+comparison <- data.frame(
+  Model = c(
+    "Logistic regression",
+    "LASSO logistic regression",
+    "K-nearest neighbors",
+    "Classification tree",
+    "Random forest",
+    "Radial SVM"
+  ),
+  ROC_AUC = c(
+    logit_results$ROC,
+    lasso_results$ROC,
+    knn_results$ROC,
+    tree_results$ROC,
+    rf_results$ROC,
+    svm_results$ROC
+  ),
+  Sensitivity = c(
+    logit_results$Sens,
+    lasso_results$Sens,
+    knn_results$Sens,
+    tree_results$Sens,
+    rf_results$Sens,
+    svm_results$Sens
+  ),
+  Specificity = c(
+    logit_results$Spec,
+    lasso_results$Spec,
+    knn_results$Spec,
+    tree_results$Spec,
+    rf_results$Spec,
+    svm_results$Spec
+  )
+)
+
+# Sort models by cross-validation ROC-AUC
+comparison <- comparison[order(-comparison$ROC_AUC), ]
+
+comparison[, 2:4] <- round(comparison[, 2:4], 4)
+comparison
+
+```
+
+Random forest had the highest cross-validation ROC-AUC (0.9993), followed by the radial SVM (0.9973). The classification tree had the highest sensitivity (0.9636), while random forest had the highest specificity (0.9992). K-nearest neighbors had the lowest ROC-AUC (0.9850) and sensitivity (0.8533) among the six models.
+
+
+```{r}
+comparison <- comparison[order(-comparison$ROC_AUC), ]
+
+comparison$ROC_AUC <- round(comparison$ROC_AUC, 4)
+comparison$Sensitivity <- round(comparison$Sensitivity, 4)
+comparison$Specificity <- round(comparison$Specificity, 4)
+
+knitr::kable(
+  comparison,
+  row.names = FALSE,
+  col.names = c("Model", "ROC-AUC", "Sensitivity", "Specificity"),
+  caption = "Five-fold cross-validation performance"
+)
+
+```
+
+# 6.2. Evaluation with test set
+
+```{r}
+# Predict depression probabilities for the test set
+rf_test_prob <- predict(
+  rf_original,
+  newdata = test_data,
+  type = "prob"
+)
+
+# Classify observations using a 0.5 cutoff
+rf_test_pred <- factor(
+  ifelse(rf_test_prob$Yes >= 0.5, "Yes", "No"),
+  levels = c("Yes", "No")
+)
+
+# Calculate final test-set metrics
+rf_test_metrics <- caret::confusionMatrix(
+  rf_test_pred,
+  test_data$Depression,
+  positive = "Yes"
+)
+
+rf_test_metrics
+
+```
+
+```{r}
+# Calculate ROC-AUC on the test set
+rf_test_roc <- pROC::roc(
+  response = test_data$Depression,
+  predictor = rf_test_prob$Yes,
+  levels = c("No", "Yes"),
+  direction = "<",
+  quiet = TRUE
+)
+
+pROC::auc(rf_test_roc)
+
+```
+
+# 6.3. Model assumptions
+
+```{r}
+assumptions <- data.frame(
+  Model = c(
+    "Logistic regression",
+    "LASSO logistic regression",
+    "K-nearest neighbors",
+    "Classification tree",
+    "Random forest",
+    "Radial SVM"
+  ),
+  Main_assumption = c(
+    "Predictors have a linear relationship with the log-odds. Observations are independent.",
+    "Same logistic model structure, with a penalty that shrinks coefficients.",
+    "Nearby observations tend to have similar outcomes. Distance is meaningful after scaling.",
+    "The outcome can be separated using recursive predictor-based splits.",
+    "An ensemble of trees can capture nonlinear patterns and interactions.",
+    "Classes can be separated in a transformed feature space; scaling is important."
+  ),
+  Main_limitation = c(
+    "Sensitive to separation and nonlinear relationships unless modeled explicitly.",
+    "May shrink useful coefficients and depends on the penalty parameter.",
+    "Sensitive to scaling, choice of k, and irrelevant predictors.",
+    "Can overfit and may be unstable to small data changes.",
+    "Less interpretable and more computationally demanding than one tree.",
+    "Can be computationally demanding and sensitive to tuning choices."
+  )
+)
+
+knitr::kable(
+  assumptions,
+  row.names = FALSE,
+  col.names = c("Model", "Main assumption", "Main limitation"),
+  caption = "Model assumptions and limitations"
+)
+
+```
+
+
+## 6.4. Computational cost and time
+
+```{r}
+# Define each model and its tuning settings
+models <- list(
+  "Logistic regression" = list(
+    method = "glm",
+    extra = list(family = binomial())
+  ),
+  "LASSO logistic regression" = list(
+    method = "glmnet",
+    grid = lasso_grid,
+    extra = list(family = "binomial", standardize = TRUE)
+  ),
+  "K-nearest neighbors" = list(
+    method = "knn",
+    grid = knn_grid,
+    preProcess = c("center", "scale")
+  ),
+  "Classification tree" = list(
+    method = "rpart",
+    grid = tree_grid
+  ),
+  "Random forest" = list(
+    method = "ranger",
+    grid = rf_grid,
+    extra = list(num.trees = 200, num.threads = 4)
+  ),
+  "Radial SVM" = list(
+    method = "svmRadial",
+    grid = svm_grid,
+    preProcess = c("center", "scale")
+  )
+)
+
+# Time the cross-validation and tuning process for each model
+training_times <- lapply(names(models), function(model_name) {
+  settings <- models[[model_name]]
+
+  args <- list(
+    form = Depression ~ .,
+    data = train_data,
+    method = settings$method,
+    trControl = cv_control,
+    metric = "ROC"
+  )
+
+  if (!is.null(settings$grid)) {
+    args$tuneGrid <- settings$grid
+  }
+
+  if (!is.null(settings$preProcess)) {
+    args$preProcess <- settings$preProcess
+  }
+
+  if (!is.null(settings$extra)) {
+    args <- c(args, settings$extra)
+  }
+
+  set.seed(123)
+  elapsed <- system.time(
+    do.call(caret::train, args)
+  )[["elapsed"]]
+
+  data.frame(Model = model_name, Time_seconds = elapsed)
+})
+
+training_times <- do.call(rbind, training_times)
+training_times <- training_times[
+  order(training_times$Time_seconds),
+]
+
+training_times
+
+```
+
+```{r}
+knitr::kable(
+  training_times,
+  row.names = FALSE,
+  col.names = c("Model", "Training time (seconds)"),
+  caption = "Cross-validation and tuning time"
+)
+
+```
+
+
+
 
 
 
