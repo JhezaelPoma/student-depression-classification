@@ -88,7 +88,7 @@ We used the same five stratified cross-validation folds for all six models. In e
 
 ## 5.3. Logistic regression
 
-```{r}
+```{r, warning=FALSE}
 # Fit logistic regression with all predictors.
 logit_original <- caret::train(
   Depression ~ .,
