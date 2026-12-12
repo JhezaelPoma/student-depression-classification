@@ -20,6 +20,7 @@ library(rpart.plot)
 library(doParallel)
 library(parallel)
 library(tidyr)
+library(kableExtra)
 
 ```
 
@@ -67,13 +68,20 @@ cv_folds <- caret::createFolds(
   train_data$Depression, k = 5, returnTrain = TRUE
 )
 
+# Custom performance metrics
+custom_summary <- function(data, lev = NULL, model = NULL) {
+  metrics <- caret::twoClassSummary(data, lev, model)
+  accuracy <- mean(data$pred == data$obs)
+  c(metrics, Accuracy = accuracy)
+}
+
 # Reuse the same folds for all six models
 cv_control <- caret::trainControl(
   method = "cv",
   number = 5,
   index = cv_folds,
   classProbs = TRUE,
-  summaryFunction = caret::twoClassSummary,
+  summaryFunction = custom_summary,
   savePredictions = "final"
 )
 
@@ -100,7 +108,7 @@ logit_original <- caret::train(
 )
 
 # Save cross-validation metrics for the comparison.
-logit_results <- logit_original$results[, c("ROC", "Sens", "Spec")]
+logit_results <- logit_original$results[, c("ROC", "Sens", "Spec", "Accuracy")]
 logit_results
 
 ```
@@ -134,7 +142,7 @@ best_lasso_row <- match(
   lasso_original$results$lambda
 )
 lasso_results <- lasso_original$results[
-  best_lasso_row, c("lambda", "ROC", "Sens", "Spec")
+  best_lasso_row, c("lambda", "ROC", "Sens", "Spec", "Accuracy")
 ]
 
 lasso_results
@@ -164,7 +172,7 @@ knn_original <- caret::train(
 # Save the selected k and its cross-validation metrics
 best_knn_row <- match(knn_original$bestTune$k, knn_original$results$k)
 knn_results <- knn_original$results[
-  best_knn_row, c("k", "ROC", "Sens", "Spec")
+  best_knn_row, c("k", "ROC", "Sens", "Spec", "Accuracy")
 ]
 
 knn_results
@@ -193,7 +201,7 @@ tree_original <- caret::train(
 # Save the selected cp and its cross-validation metrics
 best_tree_row <- match(tree_original$bestTune$cp, tree_original$results$cp)
 tree_results <- tree_original$results[
-  best_tree_row, c("cp", "ROC", "Sens", "Spec")
+  best_tree_row, c("cp", "ROC", "Sens", "Spec", "Accuracy")
 ]
 
 tree_results 
@@ -234,7 +242,7 @@ best_rf_row <- with(
     min.node.size == best_rf$min.node.size
 )
 rf_results <- rf_original$results[
-  best_rf_row, c("mtry", "min.node.size", "ROC", "Sens", "Spec")
+  best_rf_row, c("mtry", "min.node.size", "ROC", "Sens", "Spec", "Accuracy")
 ]
 
 rf_results
@@ -282,7 +290,7 @@ best_svm_row <- with(
   sigma == best_svm$sigma & C == best_svm$C
 )
 svm_results <- svm_original$results[
-  best_svm_row, c("sigma", "C", "ROC", "Sens", "Spec")
+  best_svm_row, c("sigma", "C", "ROC", "Sens", "Spec", "Accuracy")
 ]
 
 svm_results
@@ -370,8 +378,15 @@ comparison <- data.frame(
     tree_results$Spec,
     rf_results$Spec,
     svm_results$Spec
-  )
-)
+  ),
+  Accuracy = c(
+  logit_results$Accuracy,
+  lasso_results$Accuracy,
+  knn_results$Accuracy,
+  tree_results$Accuracy,
+  rf_results$Accuracy,
+  svm_results$Accuracy
+))
 
 # Sort models by cross-validation ROC-AUC
 comparison <- comparison[order(-comparison$ROC_AUC), ]
@@ -390,11 +405,12 @@ comparison <- comparison[order(-comparison$ROC_AUC), ]
 comparison$ROC_AUC <- round(comparison$ROC_AUC, 4)
 comparison$Sensitivity <- round(comparison$Sensitivity, 4)
 comparison$Specificity <- round(comparison$Specificity, 4)
+comparison$Accuracy <- round(comparison$Accuracy, 4)
 
 knitr::kable(
   comparison,
   row.names = FALSE,
-  col.names = c("Model", "ROC-AUC", "Sensitivity", "Specificity"),
+  col.names = c("Model", "ROC-AUC", "Sensitivity", "Specificity", "Accuracy"),
   caption = "Five-fold cross-validation performance"
 )
 
