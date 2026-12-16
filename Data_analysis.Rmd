@@ -20,7 +20,6 @@ library(rpart.plot)
 library(doParallel)
 library(parallel)
 library(tidyr)
-library(kableExtra)
 
 ```
 
